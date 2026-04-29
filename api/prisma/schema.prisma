@@ -1,0 +1,317 @@
+// The Wrap Lab — PostgreSQL schema for subscription system
+// Use with: prisma generate, prisma migrate dev
+// Matches docs/schema/001_init.sql (table/column names via @@map / @map)
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============== CORE ==============
+
+model User {
+  id                String    @id @default(uuid()) @db.Uuid
+  email             String?   @db.VarChar(255)
+  phone             String?   @unique @db.VarChar(20)
+  fullName          String?   @map("full_name") @db.VarChar(255)
+  avatarUrl         String?   @map("avatar_url") @db.VarChar(512)
+  role              String    @default("customer") @db.VarChar(20)
+  googleId          String?   @map("google_id") @db.VarChar(255)
+  phoneVerifiedAt   DateTime? @map("phone_verified_at") @db.Timestamptz
+  createdAt         DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt         DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  subscriptions Subscription[]
+  orders        Order[]
+  dietLogs      DietLog[]
+
+  @@index([phone])
+  @@index([email])
+  @@index([googleId])
+  @@map("users")
+}
+
+model MenuCategory {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @db.VarChar(100)
+  slug        String   @unique @db.VarChar(100)
+  description String?  @db.Text
+  sortOrder   Int      @default(0) @map("sort_order")
+  imageUrl    String?  @map("image_url") @db.VarChar(512)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  menuItems MenuItem[]
+
+  @@map("categories")
+}
+
+model MenuItem {
+  id           String    @id @default(uuid()) @db.Uuid
+  categoryId   String    @map("category_id") @db.Uuid
+  name         String    @db.VarChar(255)
+  slug         String    @db.VarChar(255)
+  description  String?   @db.Text
+  imageUrl     String?   @map("image_url") @db.VarChar(512)
+  price        Decimal   @db.Decimal(10, 2)
+  calories     Int?
+  proteinG     Decimal?  @map("protein_g") @db.Decimal(6, 2)
+  carbsG       Decimal?  @map("carbs_g") @db.Decimal(6, 2)
+  fatsG        Decimal?  @map("fats_g") @db.Decimal(6, 2)
+  isAvailable  Boolean   @default(true) @map("is_available")
+  sortOrder    Int       @default(0) @map("sort_order")
+  createdAt    DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt    DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  category   MenuCategory @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  orderItems OrderItem[]
+  comboItems ComboItem[]
+
+  @@unique([categoryId, slug])
+  @@index([categoryId])
+  @@index([isAvailable])
+  @@map("menu_items")
+}
+
+// ============== SUBSCRIPTION PLANS & SLOTS ==============
+
+model SubscriptionPlan {
+  id             String   @id @default(uuid()) @db.Uuid
+  name           String   @db.VarChar(255)
+  slug           String   @unique @db.VarChar(100)
+  description    String?  @db.Text
+  type           String   @db.VarChar(20) // weekly | monthly | custom
+  durationDays   Int      @map("duration_days")
+  mealsPerWeek   Int?     @map("meals_per_week")
+  price          Decimal  @db.Decimal(10, 2)
+  isActive       Boolean  @default(true) @map("is_active")
+  sortOrder      Int      @default(0) @map("sort_order")
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt      DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  subscriptions Subscription[]
+
+  @@map("subscription_plans")
+}
+
+model DeliverySlot {
+  id         String   @id @default(uuid()) @db.Uuid
+  zone       String   @db.VarChar(100)
+  dayOfWeek  Int      @map("day_of_week") // 0-6
+  startTime DateTime @map("start_time") @db.Time
+  endTime   DateTime @map("end_time") @db.Time
+  isActive   Boolean  @default(true) @map("is_active")
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  subscriptions Subscription[]
+  orders         Order[]
+
+  @@index([zone, dayOfWeek])
+  @@map("delivery_slots")
+}
+
+// ============== SUBSCRIPTIONS (with Pause / Skip) ==============
+
+model Subscription {
+  id               String    @id @default(uuid()) @db.Uuid
+  userId           String    @map("user_id") @db.Uuid
+  planId           String    @map("plan_id") @db.Uuid
+  status           String    @default("active") @db.VarChar(20) // active | paused | cancelled
+  startedAt        DateTime  @map("started_at") @db.Timestamptz
+  endsAt           DateTime  @map("ends_at") @db.Timestamptz
+  autoRenew        Boolean   @default(true) @map("auto_renew")
+  deliverySlotId   String?   @map("delivery_slot_id") @db.Uuid
+  createdAt        DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt        DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  plan          SubscriptionPlan @relation(fields: [planId], references: [id], onDelete: Restrict)
+  deliverySlot  DeliverySlot?  @relation(fields: [deliverySlotId], references: [id], onDelete: SetNull)
+  pauses        SubscriptionPause[]
+  skips         SubscriptionSkip[]
+  orders        Order[]
+
+  @@index([userId])
+  @@index([status])
+  @@index([endsAt])
+  @@map("subscriptions")
+}
+
+/// Pause: no deliveries between start_date and end_date (inclusive).
+model SubscriptionPause {
+  id             String   @id @default(uuid()) @db.Uuid
+  subscriptionId String   @map("subscription_id") @db.Uuid
+  startDate      DateTime @map("start_date") @db.Date
+  endDate        DateTime @map("end_date") @db.Date
+  reason         String?  @db.VarChar(255)
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@index([subscriptionId])
+  @@map("subscription_pauses")
+}
+
+/// Skip: no delivery on this single date.
+model SubscriptionSkip {
+  id             String   @id @default(uuid()) @db.Uuid
+  subscriptionId String   @map("subscription_id") @db.Uuid
+  skipDate       DateTime @map("skip_date") @db.Date
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  subscription Subscription @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+
+  @@unique([subscriptionId, skipDate])
+  @@index([subscriptionId])
+  @@map("subscription_skips")
+}
+
+// ============== COMBOS ==============
+
+model Combo {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @db.VarChar(255)
+  slug        String   @unique @db.VarChar(100)
+  description String?  @db.Text
+  imageUrl    String?  @map("image_url") @db.VarChar(512)
+  price       Decimal  @db.Decimal(10, 2)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  comboItems ComboItem[]
+  orderItems OrderItem[]
+
+  @@map("combos")
+}
+
+model ComboItem {
+  id         String   @id @default(uuid()) @db.Uuid
+  comboId    String   @map("combo_id") @db.Uuid
+  menuItemId String   @map("menu_item_id") @db.Uuid
+  quantity   Int      @default(1)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  combo    Combo    @relation(fields: [comboId], references: [id], onDelete: Cascade)
+  menuItem MenuItem @relation(fields: [menuItemId], references: [id], onDelete: Restrict)
+
+  @@unique([comboId, menuItemId])
+  @@index([comboId])
+  @@map("combo_items")
+}
+
+// ============== ORDERS & DELIVERIES ==============
+
+model Order {
+  id                 String    @id @default(uuid()) @db.Uuid
+  userId             String    @map("user_id") @db.Uuid
+  subscriptionId     String?   @map("subscription_id") @db.Uuid
+  orderNumber        String    @unique @map("order_number") @db.VarChar(50)
+  status             String    @default("pending") @db.VarChar(30)
+  subtotal           Decimal   @db.Decimal(10, 2)
+  discountAmount     Decimal   @default(0) @map("discount_amount") @db.Decimal(10, 2)
+  taxAmount          Decimal   @default(0) @map("tax_amount") @db.Decimal(10, 2)
+  total              Decimal   @db.Decimal(10, 2)
+  deliverySlotId     String?   @map("delivery_slot_id") @db.Uuid
+  scheduledDate      DateTime? @map("scheduled_date") @db.Date
+  razorpayOrderId    String?   @map("razorpay_order_id") @db.VarChar(255)
+  razorpayPaymentId  String?   @map("razorpay_payment_id") @db.VarChar(255)
+  createdAt          DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt          DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  user          User           @relation(fields: [userId], references: [id], onDelete: Restrict)
+  subscription  Subscription?  @relation(fields: [subscriptionId], references: [id], onDelete: SetNull)
+  deliverySlot  DeliverySlot?  @relation(fields: [deliverySlotId], references: [id], onDelete: SetNull)
+  orderItems    OrderItem[]
+  delivery      Delivery?
+
+  @@index([userId])
+  @@index([status])
+  @@index([scheduledDate])
+  @@index([createdAt])
+  @@map("orders")
+}
+
+model OrderItem {
+  id         String   @id @default(uuid()) @db.Uuid
+  orderId    String   @map("order_id") @db.Uuid
+  menuItemId String?  @map("menu_item_id") @db.Uuid
+  comboId     String?  @map("combo_id") @db.Uuid
+  quantity   Int      @default(1)
+  unitPrice  Decimal  @map("unit_price") @db.Decimal(10, 2)
+  totalPrice Decimal  @map("total_price") @db.Decimal(10, 2)
+  createdAt  DateTime @default(now()) @map("created_at") @db.Timestamptz
+
+  order    Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  menuItem MenuItem? @relation(fields: [menuItemId], references: [id], onDelete: SetNull)
+  combo    Combo?   @relation(fields: [comboId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@map("order_items")
+}
+
+model Delivery {
+  id          String    @id @default(uuid()) @db.Uuid
+  orderId     String    @unique @map("order_id") @db.Uuid
+  status      String    @default("pending") @db.VarChar(30)
+  deliveredAt DateTime? @map("delivered_at") @db.Timestamptz
+  notes       String?   @db.Text
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime  @updatedAt @map("updated_at") @db.Timestamptz
+
+  order Order @relation(fields: [orderId], references: [id], onDelete: Restrict)
+
+  @@index([orderId])
+  @@index([status])
+  @@map("deliveries")
+}
+
+// ============== OFFERS ==============
+
+model Offer {
+  id          String   @id @default(uuid()) @db.Uuid
+  code        String   @unique @db.VarChar(50)
+  name        String   @db.VarChar(255)
+  description String?  @db.Text
+  type        String   @db.VarChar(20) // percentage | fixed
+  value       Decimal  @db.Decimal(10, 2)
+  minOrder    Decimal?  @map("min_order") @db.Decimal(10, 2)
+  maxDiscount Decimal? @map("max_discount") @db.Decimal(10, 2)
+  validFrom   DateTime @map("valid_from") @db.Timestamptz
+  validUntil  DateTime @map("valid_until") @db.Timestamptz
+  usageLimit  Int?
+  usedCount   Int      @default(0) @map("used_count")
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt   DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  @@index([code])
+  @@index([isActive, validUntil])
+  @@map("offers")
+}
+
+// ============== DIET LOGS ==============
+
+model DietLog {
+  id        String   @id @default(uuid()) @db.Uuid
+  userId    String   @map("user_id") @db.Uuid
+  logDate   DateTime @map("log_date") @db.Date
+  calories  Int?
+  proteinG  Decimal? @map("protein_g") @db.Decimal(6, 2)
+  weightKg  Decimal? @map("weight_kg") @db.Decimal(5, 2)
+  notes     String?  @db.Text
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, logDate])
+  @@index([userId, logDate])
+  @@map("diet_logs")
+}

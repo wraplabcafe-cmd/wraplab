@@ -1,0 +1,10 @@
+node_modules
+# Keep environment variables out of version control
+.env
+
+# Service account keys — never commit real keys (only README + template below are tracked)
+secrets/*
+!secrets/README.txt
+!secrets/firebase-service-account.json.example
+
+/generated/prisma
